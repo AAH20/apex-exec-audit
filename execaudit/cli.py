@@ -23,9 +23,12 @@ from execaudit.core.cost_ceiling import default_apex_quant_ceilings
 from execaudit.core.synthetic import events_to_fix_lines, generate_synthetic_dataset
 from execaudit.evidence.bundle import verify_evidence_bundle, write_evidence_bundle
 from execaudit.evidence.ledger import sha256_bytes
-from execaudit.ingest.broker_csv import load_events_csv, load_quotes_csv
+from execaudit.ingest.adapters import load_auto
+from execaudit.ingest.broker_csv import load_events_csv, load_quotes_csv, write_events_csv
 from execaudit.ingest.fix_dropcopy import load_fix_file
 from execaudit.models import ClockSource, ClockSpec, CostCeilingSpec
+from execaudit.ops.anonymizer import anonymize_events
+from execaudit.ops.portfolio_runner import TenantSpec, run_parallel_portfolio
 from execaudit.oracle.fault_controls import run_fault_controls
 
 
@@ -94,11 +97,16 @@ def cmd_audit(args: argparse.Namespace) -> int:
     declared = ClockSource(args.clock) if args.clock else None
     raw_sha = sha256_bytes(input_path.read_bytes())
 
-    if args.format == "fix" or input_path.suffix.lower() in (".fix", ".log"):
+    if args.format == "fix":
         events, clock, warnings = load_fix_file(input_path, declared_clock=declared, calibrated=args.calibrated)
-    else:
+        fmt = "fix"
+    elif args.format == "csv":
         events, clock, warnings = load_events_csv(input_path, declared_clock=declared, calibrated=args.calibrated)
+        fmt = "canonical_csv"
+    else:
+        events, clock, warnings, fmt = load_auto(input_path, declared_clock=declared, calibrated=args.calibrated)
 
+    print(f"detected_format: {fmt}")
     if warnings:
         print(f"ingest_warnings: {len(warnings)} (first={warnings[0]})", file=sys.stderr)
 
@@ -170,6 +178,76 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
     return 0 if oracle.passed else 1
 
 
+def cmd_anonymize(args: argparse.Namespace) -> int:
+    input_path = Path(args.input)
+    out_path = Path(args.output)
+    declared = ClockSource(args.clock) if args.clock else None
+    events, _clock, warnings, fmt = load_auto(input_path, declared_clock=declared)
+    masked, summary = anonymize_events(
+        events,
+        secret_key=args.key,
+        volume_scale=Decimal(str(args.volume_scale)),
+        mask_books=not args.keep_books,
+    )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    write_events_csv(out_path, masked)
+    print(f"detected_format: {fmt}")
+    print(f"events_anonymized: {summary.events_processed}")
+    print(f"unique_lps_masked: {summary.unique_lps_masked}")
+    print(f"unique_orders_masked: {summary.unique_orders_masked}")
+    print(f"volume_scale: {summary.volume_scale}")
+    print(f"key_fingerprint_sha256: {summary.key_fingerprint_sha256}")
+    if args.map_out:
+        Path(args.map_out).write_text(
+            json.dumps(summary.lp_mapping_local_only, indent=2), encoding="utf-8"
+        )
+        print(f"local_only_lp_map_written: {args.map_out}")
+    if warnings:
+        print(f"ingest_warnings: {len(warnings)} (first={warnings[0]})", file=sys.stderr)
+    return 0
+
+
+def cmd_batch(args: argparse.Namespace) -> int:
+    manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+    base_dir = Path(args.manifest).resolve().parent
+    specs: List[TenantSpec] = []
+    for item in manifest:
+        inp = Path(item["input"])
+        if not inp.is_absolute():
+            inp = base_dir / inp
+        qp = Path(item["quotes"]) if item.get("quotes") else None
+        if qp is not None and not qp.is_absolute():
+            qp = base_dir / qp
+        cp = Path(item["ceilings"]) if item.get("ceilings") else None
+        if cp is not None and not cp.is_absolute():
+            cp = base_dir / cp
+        specs.append(
+            TenantSpec(
+                tenant_id=str(item["tenant_id"]),
+                input_path=inp,
+                quotes_path=qp,
+                ceilings_path=cp,
+                clock_source=ClockSource(item["clock"]) if item.get("clock") else None,
+                calibrated=bool(item.get("calibrated", False)),
+                workload_kind=str(item.get("workload_kind", "synthetic")),
+            )
+        )
+    outcomes, wall_ms = run_parallel_portfolio(
+        specs=specs,
+        output_dir=Path(args.output),
+        max_workers=args.workers,
+    )
+    ok_n = sum(1 for o in outcomes if o.ok)
+    print(f"tenants_passed_integrity: {ok_n}/{len(outcomes)} | wall_time_ms: {wall_ms:.1f}")
+    for o in outcomes:
+        print(
+            f"  - {o.tenant_id} [{o.input_format}]: integrity={o.integrity_verdict} "
+            f"release={o.release_verdict} leakage=${o.monthly_leakage_usd}"
+            + (f" error={o.error}" if o.error else "")
+        )
+    return 0 if ok_n == len(outcomes) else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="execaudit",
@@ -208,6 +286,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_bench.add_argument("--seed", type=int, default=42)
     p_bench.add_argument("--orders-per-pair", type=int, default=1000)
     p_bench.set_defaults(func=cmd_benchmark)
+
+    p_anon = sub.add_parser("anonymize", help="Local-first HMAC anonymizer for zero-PII sharing")
+    p_anon.add_argument("--input", required=True, help="Raw FIX, MT5, cTrader, or CSV export")
+    p_anon.add_argument("--output", required=True, help="Output anonymized CSV path")
+    p_anon.add_argument("--key", default=None, help="Optional HMAC passphrase (random if omitted)")
+    p_anon.add_argument("--volume-scale", default="1", help="Optional positive scaling factor")
+    p_anon.add_argument("--map-out", default=None, help="Optional local-only LP alias map JSON")
+    p_anon.add_argument("--clock", choices=[c.value for c in ClockSource], default=None)
+    p_anon.add_argument("--keep-books", action="store_true")
+    p_anon.set_defaults(func=cmd_anonymize)
+
+    p_batch = sub.add_parser("batch", help="Run N isolated client diagnostics in parallel")
+    p_batch.add_argument("--manifest", required=True, help="JSON list of tenant specs")
+    p_batch.add_argument("--output", required=True, help="New portfolio output directory")
+    p_batch.add_argument("--workers", type=int, default=4)
+    p_batch.set_defaults(func=cmd_batch)
 
     return parser
 

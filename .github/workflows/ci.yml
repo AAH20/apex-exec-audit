@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Byte-compile all modules
+        run: python -m compileall -q execaudit tests benchmarks
+      - name: Unit and E2E test suite
+        run: python -m unittest discover -s tests -v
+      - name: Negative fault controls
+        run: python -m execaudit.cli fault-check
+      - name: Synthetic demo and standalone verifier
+        run: |
+          python -m execaudit.cli demo --output output/ci-demo --orders-per-pair 80 --seed 42
+          python -m execaudit.cli verify output/ci-demo
+      - name: Throughput smoke benchmark
+        run: python -m execaudit.cli benchmark --orders-per-pair 200

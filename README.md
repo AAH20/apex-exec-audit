@@ -1,6 +1,11 @@
 # Apex_ExecAudit
 
-**Read-only FIX drop-copy and broker fill execution-quality auditor.** Decimal-exact cost decomposition, multi-horizon markout scoring, LP last-look reject attribution, strategy cost-ceiling gating, an independent recomputation oracle, and [Apex_PerfAtlas](https://github.com/AAH20/Apex_PerfAtlas) v0.1 evidence emission.
+[![CI](https://github.com/AAH20/apex-exec-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/AAH20/apex-exec-audit/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
+[![Dependencies: Zero](https://img.shields.io/badge/dependencies-zero%20stdlib%20only-brightgreen.svg)](#quickstart)
+[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-orange.svg)](https://www.gnu.org/licenses/agpl-3.0.html)
+
+**Read-only FIX drop-copy and broker fill execution-quality auditor.** Decimal-exact cost decomposition, multi-horizon markout scoring, LP last-look reject attribution, strategy cost-ceiling gating, local-first HMAC anonymization, multi-tenant parallel batch execution, executive HTML tear sheets, an independent recomputation oracle, and [Apex_PerfAtlas](https://github.com/AAH20/Apex_PerfAtlas) v0.1 evidence emission.
 
 Pure Python 3.11+ standard library. Zero external dependencies. Zero live order routing.
 
@@ -30,15 +35,28 @@ make faults      # Execute all 7 negative fault controls
 make benchmark   # Measure offline replay + TCA + oracle throughput
 ```
 
-Audit a real read-only file:
+Audit a real read-only file (auto-detects FIX `35=8`, MT5 CSV, cTrader CSV, canonical CSV, or generic CSV):
 
 ```bash
+# 1. Optional: run locally BEFORE sharing files (zero PII, optional volume scaling)
+python3 -m execaudit.cli anonymize \
+  --input raw_broker_export.csv \
+  --output anonymized_fills.csv \
+  --volume-scale 0.37 \
+  --map-out KEEP_LOCAL_lp_map.json
+
+# 2. Audit one desk and emit REPORT.md, TEARSHEET.html, run.json, ledger.json, peer_digest.json
 python3 -m execaudit.cli audit \
-  --input path/to/dropcopy.fix \
-  --quotes path/to/reference_quotes.csv \
-  --ceilings path/to/ceilings.json \
+  --input anonymized_fills.csv \
+  --quotes reference_quotes.csv \
   --output output/client-audit-01 \
   --clock dropcopy_ms
+
+# 3. Run N isolated client diagnostics in parallel
+python3 -m execaudit.cli batch \
+  --manifest clients.json \
+  --output output/cohort-01 \
+  --workers 4
 ```
 
 Output directory creation fails closed if the target already contains files.
@@ -57,6 +75,12 @@ Output directory creation fails closed if the target already contains files.
 | Negative fault controls | `execaudit/oracle/fault_controls.py` | 7 injected faults proving duplicate, reversal, overfill, clock, and tamper detection |
 | Evidence bundle & ledger | `execaudit/evidence/ledger.py`, `bundle.py` | SHA-256 hash chain, immutable output dir, standalone `verify` re-check |
 | Atlas v0.1 emitter & validator | `execaudit/evidence/atlas_emitter.py` | Matches `Apex_PerfAtlas/contracts/run.schema.json` (`0.1.0`) without fake commits |
+| Multi-broker auto-adapter | `execaudit/ingest/adapters.py` | Auto-detects FIX, MT5, cTrader, canonical, and generic fill CSV exports |
+| Local-first HMAC anonymizer | `execaudit/ops/anonymizer.py` | Pseudonymizes IDs/LPs/books and scales volume locally before sharing |
+| Routing savings simulator | `execaudit/ops/savings_model.py` | Counterfactual LP share caps (`10%`/`5%`/`0%`) with 25% impact haircut |
+| Executive HTML tear sheet | `execaudit/evidence/tearsheet.py` | Single-file dark-slate print-ready `TEARSHEET.html` for COO/CFO/IC review |
+| Parallel batch runner | `execaudit/ops/portfolio_runner.py` | Runs N isolated client diagnostics concurrently with fault containment |
+| Opt-in peer digest | `execaudit/ops/redacted_digest.py` | Ratio-only zero-PII `peer_digest.json` (`opt_in: false` by default) |
 
 ## Split Verdicts
 
@@ -83,9 +107,12 @@ Full breakdown: [`docs/CASE_STUDY_SYNTHETIC.md`](docs/CASE_STUDY_SYNTHETIC.md).
 
 *(Full process timing excludes disk serialization; not a wire-latency or STAC claim.)*
 
-## Architecture
+## Architecture & Pilot Docs
 
-See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the Archify V2 component graph, sequence diagram, and module map, and [`docs/CONTRACT.md`](docs/CONTRACT.md) for exact formulas and clock-gating rules.
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): Archify V2 component graph, sequence diagram, and module map.
+- [`docs/CONTRACT.md`](docs/CONTRACT.md): Exact Decimal formulas, clock-gating rules, and Atlas v0.1 invariants.
+- [`docs/SELF_SERVE_PILOT.md`](docs/SELF_SERVE_PILOT.md): 10-minute zero-PII onboarding checklist for brokers, PoP desks, and funds.
+- [`docs/COMMERCIAL_PLAYBOOK.md`](docs/COMMERCIAL_PLAYBOOK.md): Offer ladder, parallel batch manifest, and growth loop.
 
 ## Portfolio Integration
 

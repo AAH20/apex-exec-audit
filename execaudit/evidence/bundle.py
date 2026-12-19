@@ -20,8 +20,11 @@ from execaudit.evidence.atlas_emitter import (
 )
 from execaudit.evidence.ledger import AuditLedger, canonical_json, sha256_bytes, sha256_text, verify_ledger_chain
 from execaudit.evidence.report import render_markdown_report
+from execaudit.evidence.tearsheet import render_executive_tearsheet_html
 from execaudit.ingest.broker_csv import write_events_csv, write_quotes_csv
 from execaudit.ingest.quote_tape import QuoteTape
+from execaudit.ops.redacted_digest import build_redacted_peer_digest
+from execaudit.ops.savings_model import simulate_routing_reallocation
 from execaudit.models import (
     AuditFindings,
     CeilingVerdict,
@@ -128,6 +131,28 @@ def write_evidence_bundle(
     report_path = output_dir / "REPORT.md"
     report_path.write_text(report_md, encoding="utf-8")
 
+    # Executive counterfactual savings estimates, HTML tear sheet, and zero-PII peer digest
+    scenarios = simulate_routing_reallocation(findings)
+    scenarios_path = output_dir / "savings_scenarios.json"
+    scenarios_path.write_text(
+        json.dumps([s.to_dict() for s in scenarios], indent=2), encoding="utf-8"
+    )
+    tearsheet_html = render_executive_tearsheet_html(
+        run_id=run_id,
+        findings=findings,
+        scenarios=scenarios,
+        integrity_verdict=integrity_verdict,
+        release_verdict=release_verdict,
+        ledger_head=ledger.head_hash,
+        data_label=workload_kind,
+    )
+    tearsheet_path = output_dir / "TEARSHEET.html"
+    tearsheet_path.write_text(tearsheet_html, encoding="utf-8")
+
+    peer_digest = build_redacted_peer_digest(findings, data_label=workload_kind, opt_in=False)
+    digest_path = output_dir / "peer_digest.json"
+    digest_path.write_text(json.dumps(peer_digest, indent=2), encoding="utf-8")
+
     # Detect real git provenance if inside a repo
     commit, dirty = detect_git_provenance(repo_root or Path(__file__).resolve().parents[2])
     visibility = "public" if workload_kind == "synthetic" else "withheld"
@@ -137,6 +162,9 @@ def write_evidence_bundle(
         {"id": "findings_json", "role": "tca_findings", "sha256": sha256_bytes(findings_path.read_bytes()), "location": "findings.json", "visibility": "public"},
         {"id": "ledger_json", "role": "audit_ledger", "sha256": sha256_bytes(ledger_path.read_bytes()), "location": "ledger.json", "visibility": "public"},
         {"id": "report_md", "role": "markdown_report", "sha256": sha256_bytes(report_path.read_bytes()), "location": "REPORT.md", "visibility": "public"},
+        {"id": "savings_json", "role": "routing_savings_estimates", "sha256": sha256_bytes(scenarios_path.read_bytes()), "location": "savings_scenarios.json", "visibility": "public"},
+        {"id": "tearsheet_html", "role": "executive_tearsheet", "sha256": sha256_bytes(tearsheet_path.read_bytes()), "location": "TEARSHEET.html", "visibility": "public"},
+        {"id": "peer_digest_json", "role": "redacted_peer_digest", "sha256": sha256_bytes(digest_path.read_bytes()), "location": "peer_digest.json", "visibility": "public"},
     ]
     atlas_doc = emit_atlas_run(
         findings=findings,
@@ -171,7 +199,17 @@ def verify_evidence_bundle(bundle_dir: Path) -> Tuple[bool, List[str]]:
     from execaudit.models import ClockSource
 
     errors: List[str] = []
-    required_files = ("run.json", "findings.json", "ledger.json", "events.csv", "quotes.csv", "REPORT.md")
+    required_files = (
+        "run.json",
+        "findings.json",
+        "ledger.json",
+        "events.csv",
+        "quotes.csv",
+        "REPORT.md",
+        "savings_scenarios.json",
+        "TEARSHEET.html",
+        "peer_digest.json",
+    )
     for fname in required_files:
         if not (bundle_dir / fname).is_file():
             errors.append(f"missing_file:{fname}")

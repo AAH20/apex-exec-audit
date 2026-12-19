@@ -1,5 +1,6 @@
 """Read-only ingest adapters for Apex_ExecAudit."""
 
+from execaudit.ingest.adapters import detect_file_format, load_auto
 from execaudit.ingest.broker_csv import (
     load_events_csv,
     load_quotes_csv,
@@ -17,8 +18,10 @@ from execaudit.ingest.quote_tape import QuoteTape
 
 __all__ = [
     "QuoteTape",
+    "detect_file_format",
     "infer_clock_spec",
     "infer_pip_size",
+    "load_auto",
     "load_events_csv",
     "load_fix_file",
     "load_quotes_csv",
