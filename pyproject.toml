@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "apex-exec-audit"
+version = "0.1.0"
+description = "Read-only FIX drop-copy and broker fill execution-quality auditor with Decimal accounting, independent oracle reconciliation, cost-ceiling gates, and Atlas v0.1 evidence bundles."
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "AGPL-3.0-or-later"}
+authors = [
+    {name = "Ahmed Hassan", email = "aah@a2zsoc.com"}
+]
+keywords = [
+    "tca",
+    "execution-quality",
+    "fix-protocol",
+    "drop-copy",
+    "best-execution",
+    "fx",
+    "prime-of-prime",
+    "quant-finance",
+    "mifid-ii",
+    "audit-trail",
+    "zero-dependencies"
+]
+dependencies = []
+
+[project.scripts]
+execaudit = "execaudit.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["execaudit*"]
