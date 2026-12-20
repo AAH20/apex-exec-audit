@@ -2,9 +2,10 @@
 
 Companion to [`COMMERCIAL_PLAYBOOK.md`](COMMERCIAL_PLAYBOOK.md) and [`SELF_SERVE_PILOT.md`](SELF_SERVE_PILOT.md). Defines the **upstream ICP gates**, **triangulated market-sizing template**, **parallel-close SLA**, and **growth-loop metrics** backed by:
 
-- `execaudit/ops/icp_qualifier.py` (`qualify_icp`)
-- `execaudit/ops/cohort_growth.py` (`model_cohort_growth`)
-- `execaudit/evidence/sales_packet.py` (`render_sales_packet_html`)
+- `execaudit/ops/icp_qualifier.py` (`qualify_icp`, buyer-persona hooks, Champion Brief, 48h Mutual Action Plan)
+- `execaudit/ops/cohort_growth.py` (`model_cohort_growth`, `model_parallel_contract_velocity`, `project_compounding_growth`, `reconcile_market_sizing`)
+- `execaudit/evidence/sales_packet.py` (`render_sales_packet_html`) & `execaudit/evidence/command_center.py` (`render_portfolio_command_center_html`)
+- CLI entrypoints: `execaudit preflight`, `execaudit qualify`, `execaudit batch --discover-dir`, `execaudit gtm-sim`
 
 > **Evidence boundary:** All price anchors, conversion rates, and growth scenarios are explicit commercial hypotheses (`claim_kind="model_estimate"`), **not** observed customer revenue or sourced market claims.
 

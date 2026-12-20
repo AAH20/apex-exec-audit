@@ -52,11 +52,15 @@ python3 -m execaudit.cli audit \
   --output output/client-audit-01 \
   --clock dropcopy_ms
 
-# 3. Run N isolated client diagnostics in parallel
-python3 -m execaudit.cli batch \
-  --manifest clients.json \
-  --output output/cohort-01 \
-  --workers 4
+# 3. Pre-flight check any raw export (0 writes, emits ICP score + copy-ready anonymize cmd)
+python3 -m execaudit.cli preflight --input raw_broker_export.csv --quotes reference_quotes.csv
+
+# 4. Run N isolated client diagnostics in parallel (explicit manifest or auto-discovered folder)
+python3 -m execaudit.cli batch --manifest clients.json --output output/cohort-01 --workers 4
+python3 -m execaudit.cli batch --discover-dir ./client_exports --output output/cohort-02 --workers 8
+
+# 5. Simulate parallel-contract velocity, compounding NRR growth, and SAM triangulation
+python3 -m execaudit.cli gtm-sim --contracts 12 --workers 4 --months 24
 ```
 
 Output directory creation fails closed if the target already contains files.
@@ -79,8 +83,13 @@ Output directory creation fails closed if the target already contains files.
 | Local-first HMAC anonymizer | `execaudit/ops/anonymizer.py` | Pseudonymizes IDs/LPs/books and scales volume locally before sharing |
 | Routing savings simulator | `execaudit/ops/savings_model.py` | Counterfactual LP share caps (`10%`/`5%`/`0%`) with 25% impact haircut |
 | Executive HTML tear sheet | `execaudit/evidence/tearsheet.py` | Single-file dark-slate print-ready `TEARSHEET.html` for COO/CFO/IC review |
-| Parallel batch runner | `execaudit/ops/portfolio_runner.py` | Runs N isolated client diagnostics concurrently with fault containment |
+| Parallel batch runner & war room | `execaudit/ops/portfolio_runner.py`, `evidence/command_center.py` | Runs N isolated client diagnostics concurrently (`manifest` or `--discover-dir`), emitting `PORTFOLIO_COMMAND_CENTER.html` |
+| ICP attraction & MAP engine | `execaudit/ops/icp_qualifier.py`, `evidence/sales_packet.py` | Kotler 5-gate scoring, buyer-persona hooks, 10s Champion Brief, and 48h parallel `SALES_PACKET.html` |
+| Parallel velocity & growth engine | `execaudit/ops/cohort_growth.py` | Time-to-parallel-contracts SLA, 24m compounding NRR trajectory, peer-moat flywheel, SAM check |
 | Opt-in peer digest | `execaudit/ops/redacted_digest.py` | Ratio-only zero-PII `peer_digest.json` (`opt_in: false` by default) |
+| K-anonymous peer pool | `execaudit/ops/peer_pool.py` | `execaudit peer-pool` enforces opt-in, zero-PII, SHA-256, separation, and `k>=5` |
+| Diagnostic SOW draft | `execaudit/evidence/sow_generator.py` | `execaudit sow` emits a SHA-256-bound 14-day read-only SOW template |
+| War-room command center | `execaudit/evidence/command_center.py` | `COMMAND_CENTER.html` aggregates parallel tenants, readiness, and 24m model |
 
 ## Split Verdicts
 

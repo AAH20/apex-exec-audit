@@ -15,11 +15,12 @@
 
 1. **Zero integration bottleneck:** `execaudit/ingest/adapters.py` auto-detects FIX `35=8`, MT5, cTrader, canonical CSV, and generic CSV exports.
 2. **Zero security-review deadlock:** Prospects run `execaudit anonymize` locally before transmitting data; no order-routing keys, no PII, no true notional disclosure.
-3. **N-way simultaneous execution:** `execaudit batch --manifest clients.json --output output/cohort-01 --workers 8` processes independent client desks in parallel with strict per-tenant isolation and fault containment, ranking desks by monthly USD leakage.
-4. **Same-week internal buy-in:** Every bundle emits `TEARSHEET.html` showing observed LP spread vs slippage vs last-look rejects alongside conservative (25% haircut) reallocation scenarios and diagnostic fee payback days.
-5. **Opt-in peer benchmark flywheel:** Every desk receives `peer_digest.json` (`opt_in: false`, zero PII, zero LP names, zero USD totals). Desks that voluntarily opt in unlock percentile execution comparisons once a real peer cohort exists.
+3. **Pre-flight & persona attraction:** `execaudit preflight` and `execaudit qualify` turn every audit into `SALES_PACKET.html` with role-specific buying-committee hooks (`Head of Dealing`, `CFO`, `CISO`) and a 1-click forwardable Champion Brief.
+4. **N-way simultaneous execution:** `execaudit batch --discover-dir ./exports --output output/cohort-01 --workers 8` (or `--manifest clients.json`) processes independent client desks concurrently with strict per-tenant isolation, ranking desks by close readiness + monthly USD leakage in `PORTFOLIO_COMMAND_CENTER.html`.
+5. **Same-week internal buy-in:** Every bundle emits `TEARSHEET.html` alongside conservative (25% haircut) reallocation scenarios, payback days, and a standardized 48h Mutual Action Plan (`SALES_PACKET.html`).
+6. **Compounding NRR + opt-in peer flywheel:** Every desk receives `peer_digest.json` (`opt_in: false`, zero PII, zero LP names, zero USD totals). Simulated 24-month compounding growth and parallel velocity are exposed via `execaudit gtm-sim`.
 
-## 3. Parallel Batch Manifest Example
+## 3. Parallel Batch Manifest & Zero-Config Discovery
 
 ```json
 [
@@ -28,10 +29,12 @@
 ]
 ```
 
-Run all desks concurrently:
+Run all desks concurrently via manifest or automatic directory discovery:
 
 ```bash
 python3 -m execaudit.cli batch --manifest clients.json --output output/cohort-01 --workers 4
+python3 -m execaudit.cli batch --discover-dir ./exports --output output/cohort-02 --workers 8
+python3 -m execaudit.cli gtm-sim --contracts 12 --workers 4 --months 24
 ```
 
 Contact for scoped read-only diagnostics: `aah@a2zsoc.com`.

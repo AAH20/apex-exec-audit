@@ -1,8 +1,8 @@
 """Multi-tenant parallel diagnostic runner for executing N client desks concurrently.
 
-Each tenant gets an isolated output directory, independent oracle check, hash-chained
-ledger, Atlas v0.1 run.json, HTML tear sheet, and zero-PII peer digest. One failing
-tenant never corrupts or blocks parallel tenants.
+Supports explicit manifests or zero-config folder discovery (`discover_tenant_specs`),
+per-tenant fault isolation, ICP qualification, parallel-close packet generation,
+cohort velocity/growth modeling, and the PORTFOLIO_COMMAND_CENTER.html war room.
 Copyright 2026 Apex Growth Systems LLC. AGPL-3.0-or-later.
 """
 
@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from execaudit.core.cost_ceiling import default_apex_quant_ceilings
+from execaudit.evidence.command_center import render_portfolio_command_center_html
 from execaudit.evidence.ledger import sha256_bytes
 from execaudit.ingest.adapters import load_auto
 from execaudit.ingest.broker_csv import load_quotes_csv
@@ -51,6 +52,10 @@ class TenantOutcome:
     icp_tier: str = "n/a"
     icp_score: int = 0
     parallel_readiness: str = "n/a"
+    archetype: str = "n/a"
+    recommended_sku: str = "n/a"
+    est_time_to_contract_hours: str = "n/a"
+    est_payback_days: Optional[str] = None
 
     def to_dict(self) -> Dict[str, object]:
         return {
@@ -65,9 +70,60 @@ class TenantOutcome:
             "icp_tier": self.icp_tier,
             "icp_score": self.icp_score,
             "parallel_readiness": self.parallel_readiness,
+            "archetype": self.archetype,
+            "recommended_sku": self.recommended_sku,
+            "est_time_to_contract_hours": self.est_time_to_contract_hours,
+            "est_payback_days": self.est_payback_days,
             "elapsed_ms": round(self.elapsed_ms, 2),
             "error": self.error,
         }
+
+
+def discover_tenant_specs(
+    input_dir: Path,
+    quotes_dir: Optional[Path] = None,
+    ceilings_path: Optional[Path] = None,
+) -> List[TenantSpec]:
+    """Auto-discover raw/anonymized FIX/CSV files in a directory for zero-config parallel onboarding."""
+    if not input_dir.is_dir():
+        raise NotADirectoryError(f"Not a directory: {input_dir}")
+
+    quote_lookup_dir = quotes_dir or input_dir
+    shared_quotes = quote_lookup_dir / "quotes.csv"
+    specs: List[TenantSpec] = []
+    seen_ids: set[str] = set()
+
+    for path in sorted(input_dir.iterdir(), key=lambda p: p.name.lower()):
+        if not path.is_file():
+            continue
+        low = path.name.lower()
+        if path.suffix.lower() not in (".fix", ".log", ".csv"):
+            continue
+        if low == "quotes.csv" or low.endswith("_quotes.csv") or low.startswith("quotes_"):
+            continue
+
+        stem = path.stem
+        safe_id = "".join(ch for ch in stem if ch.isalnum() or ch in ("-", "_")) or f"desk_{len(specs)+1}"
+        base_id = safe_id
+        suffix = 2
+        while safe_id in seen_ids:
+            safe_id = f"{base_id}_{suffix}"
+            suffix += 1
+        seen_ids.add(safe_id)
+
+        cand_quotes = quote_lookup_dir / f"{stem}_quotes.csv"
+        matched_quotes: Optional[Path] = (
+            cand_quotes if cand_quotes.is_file() else (shared_quotes if shared_quotes.is_file() else None)
+        )
+        specs.append(
+            TenantSpec(
+                tenant_id=safe_id,
+                input_path=path,
+                quotes_path=matched_quotes,
+                ceilings_path=ceilings_path,
+            )
+        )
+    return specs
 
 
 def _load_ceilings_file(path: Optional[Path]) -> List[CostCeilingSpec]:
@@ -92,7 +148,6 @@ def _load_ceilings_file(path: Optional[Path]) -> List[CostCeilingSpec]:
 
 def _run_one_tenant(spec: TenantSpec, root_out: Path) -> Tuple[TenantOutcome, Optional[ICPQualification]]:
     t0 = time.perf_counter()
-    # Strict path hygiene: prevent traversal in tenant_id
     safe_id = "".join(ch for ch in spec.tenant_id if ch.isalnum() or ch in ("-", "_"))
     if not safe_id:
         return (
@@ -134,6 +189,16 @@ def _run_one_tenant(spec: TenantSpec, root_out: Path) -> Tuple[TenantOutcome, Op
                 icp_tier=qual.icp_tier.value if qual is not None else "n/a",
                 icp_score=qual.total_score if qual is not None else 0,
                 parallel_readiness=qual.parallel_readiness.value if qual is not None else "n/a",
+                archetype=qual.archetype.value if qual is not None else "n/a",
+                recommended_sku=qual.recommended_sku.value if qual is not None else "n/a",
+                est_time_to_contract_hours=(
+                    format(qual.est_time_to_contract_hours, "f") if qual is not None else "n/a"
+                ),
+                est_payback_days=(
+                    format(qual.est_payback_days, "f")
+                    if (qual is not None and qual.est_payback_days is not None)
+                    else None
+                ),
             ),
             qual,
         )
@@ -161,7 +226,7 @@ def run_parallel_portfolio(
     output_dir: Path,
     max_workers: int = 4,
 ) -> Tuple[List[TenantOutcome], float]:
-    """Execute N isolated tenant audits concurrently and write cross-portfolio summary."""
+    """Execute N isolated tenant audits concurrently and write cross-portfolio summary + command center."""
     if output_dir.exists() and any(output_dir.iterdir()):
         raise FileExistsError(f"Output directory is not empty: {output_dir}")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -178,8 +243,19 @@ def run_parallel_portfolio(
                 qualifications.append(qual)
     wall_ms = (time.perf_counter() - t0) * 1000.0
 
-    # Sort ok=True first, ranked descending by estimated monthly leakage for triage priority
-    outcomes.sort(key=lambda o: (0 if o.ok else 1, -Decimal(o.monthly_leakage_usd)))
+    readiness_rank = {
+        "READY_STANDARD_SOW": 0,
+        "CONDITIONAL_PREFLIGHT": 1,
+        "BLOCKED_DATA_FIX": 2,
+    }
+    # Sort ok=True first, then close readiness, then descending monthly leakage
+    outcomes.sort(
+        key=lambda o: (
+            0 if o.ok else 1,
+            readiness_rank.get(o.parallel_readiness, 3),
+            -Decimal(o.monthly_leakage_usd),
+        )
+    )
 
     cohort_report = model_cohort_growth(qualifications, parallel_workers=max(1, max_workers))
     (output_dir / "cohort_growth.json").write_text(
@@ -187,6 +263,15 @@ def run_parallel_portfolio(
     )
     cohort_md = render_cohort_growth_markdown(cohort_report)
     (output_dir / "COHORT_GROWTH.md").write_text(cohort_md, encoding="utf-8")
+
+    command_center_html = render_portfolio_command_center_html(
+        outcomes=outcomes,
+        cohort_report=cohort_report,
+        wall_time_ms=wall_ms,
+    )
+    (output_dir / "PORTFOLIO_COMMAND_CENTER.html").write_text(
+        command_center_html, encoding="utf-8"
+    )
 
     summary_json = {
         "tenants_total": len(outcomes),
@@ -202,7 +287,7 @@ def run_parallel_portfolio(
     lines = [
         "# Apex_ExecAudit Parallel Portfolio Summary",
         "",
-        f"> **Tenants:** {len(outcomes)} | **Passed integrity:** {summary_json['tenants_ok']}/{len(outcomes)} | **Wall time:** {wall_ms:.1f} ms",
+        f"> **Tenants:** {len(outcomes)} | **Passed integrity:** {summary_json['tenants_ok']}/{len(outcomes)} | **Wall time:** {wall_ms:.1f} ms | **War room:** `PORTFOLIO_COMMAND_CENTER.html`",
         "",
         "| Tenant | Format | Integrity | Release | ICP Tier | Score | Readiness | Best LP | Worst LP | Monthly Leakage (USD) | Time (ms) | Error |",
         "| :--- | :--- | :---: | :---: | :--- | ---: | :--- | :--- | :--- | ---: | ---: | :--- |",
