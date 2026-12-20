@@ -20,9 +20,11 @@ from execaudit.evidence.atlas_emitter import (
 )
 from execaudit.evidence.ledger import AuditLedger, canonical_json, sha256_bytes, sha256_text, verify_ledger_chain
 from execaudit.evidence.report import render_markdown_report
+from execaudit.evidence.sales_packet import render_sales_packet_html
 from execaudit.evidence.tearsheet import render_executive_tearsheet_html
 from execaudit.ingest.broker_csv import write_events_csv, write_quotes_csv
 from execaudit.ingest.quote_tape import QuoteTape
+from execaudit.ops.icp_qualifier import ICPQualification, qualify_icp
 from execaudit.ops.redacted_digest import build_redacted_peer_digest
 from execaudit.ops.savings_model import simulate_routing_reallocation
 from execaudit.models import (
@@ -48,6 +50,7 @@ class BundleOutcome:
     atlas_valid: bool
     atlas_errors: Tuple[str, ...]
     ledger_head: str
+    icp_qualification: Optional[ICPQualification] = None
 
 
 def write_evidence_bundle(
@@ -153,6 +156,18 @@ def write_evidence_bundle(
     digest_path = output_dir / "peer_digest.json"
     digest_path.write_text(json.dumps(peer_digest, indent=2), encoding="utf-8")
 
+    # Deterministic ICP qualification and forwardable parallel-close executive packet
+    icp_qual = qualify_icp(desk_id=run_id, findings=findings, scenarios=scenarios)
+    icp_path = output_dir / "icp_qualification.json"
+    icp_path.write_text(json.dumps(icp_qual.to_dict(), indent=2), encoding="utf-8")
+    sales_packet_html = render_sales_packet_html(
+        qualification=icp_qual,
+        ledger_head=ledger.head_hash,
+        data_label=workload_kind,
+    )
+    sales_packet_path = output_dir / "SALES_PACKET.html"
+    sales_packet_path.write_text(sales_packet_html, encoding="utf-8")
+
     # Detect real git provenance if inside a repo
     commit, dirty = detect_git_provenance(repo_root or Path(__file__).resolve().parents[2])
     visibility = "public" if workload_kind == "synthetic" else "withheld"
@@ -165,6 +180,8 @@ def write_evidence_bundle(
         {"id": "savings_json", "role": "routing_savings_estimates", "sha256": sha256_bytes(scenarios_path.read_bytes()), "location": "savings_scenarios.json", "visibility": "public"},
         {"id": "tearsheet_html", "role": "executive_tearsheet", "sha256": sha256_bytes(tearsheet_path.read_bytes()), "location": "TEARSHEET.html", "visibility": "public"},
         {"id": "peer_digest_json", "role": "redacted_peer_digest", "sha256": sha256_bytes(digest_path.read_bytes()), "location": "peer_digest.json", "visibility": "public"},
+        {"id": "icp_qualification_json", "role": "icp_qualification", "sha256": sha256_bytes(icp_path.read_bytes()), "location": "icp_qualification.json", "visibility": "public"},
+        {"id": "sales_packet_html", "role": "parallel_close_packet", "sha256": sha256_bytes(sales_packet_path.read_bytes()), "location": "SALES_PACKET.html", "visibility": "public"},
     ]
     atlas_doc = emit_atlas_run(
         findings=findings,
@@ -190,6 +207,7 @@ def write_evidence_bundle(
         atlas_valid=atlas_ok,
         atlas_errors=tuple(atlas_errors),
         ledger_head=ledger.head_hash,
+        icp_qualification=icp_qual,
     )
 
 
@@ -209,6 +227,8 @@ def verify_evidence_bundle(bundle_dir: Path) -> Tuple[bool, List[str]]:
         "savings_scenarios.json",
         "TEARSHEET.html",
         "peer_digest.json",
+        "icp_qualification.json",
+        "SALES_PACKET.html",
     )
     for fname in required_files:
         if not (bundle_dir / fname).is_file():
